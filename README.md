@@ -128,7 +128,7 @@ Then use your production URL in place of the ngrok URL in the callback URLs abov
 
 |                     | Version                       |
 |---------------------|-------------------------------|
-| Ballerina Language  | Ballerina Swan Lake 2201.13.0 |
+| Ballerina Language  | Ballerina Swan Lake 2201.14.2 |
 
 ## Quickstart
 
@@ -245,7 +245,7 @@ covering common status callback handling use cases.
 
    > **Note:** After installation, remember to set the `JAVA_HOME` environment variable to the directory where JDK was installed.
 
-2. Download and install [Ballerina Swan Lake](https://ballerina.io/), **2201.13.0 or later**.
+2. Download and install [Ballerina Swan Lake](https://ballerina.io/), **2201.14.2 or later**.
 
 3. Download and install [Docker](https://www.docker.com/get-started).
 

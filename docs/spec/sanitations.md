@@ -17,6 +17,15 @@ Migrated from `asyncapi-triggers/asyncapi/twilio/asyncapi.yml` (AsyncAPI 2.1.0) 
 7. The default content type is `application/x-www-form-urlencoded`, which is how Twilio posts status callbacks.
 8. Declared the signature in `x-ballerina-auth`. Twilio computes `X-Twilio-Signature` as the Base64 HMAC-SHA1, keyed by the account's Auth Token, of the full URL it posts to followed by the form parameters sorted by name (https://www.twilio.com/docs/usage/webhooks/webhooks-security). Because each channel has its own path, the input is the configured public base URL (`$config('webhookBaseUrl')`, for example `https://abc.ngrok.app`) followed by the request path (`$uri`) and the sorted parameters (`$formParams`).
 
+## Observability (hand-written; keep when regenerating)
+
+The event-integration metrics and span tags live in the hand-written `ballerina/observability.bal`. Carry these calls over when the trigger is regenerated:
+
+- `listener.bal`: `init` resolves the bind address and port (`resolveListenerEndpoint`); `attach` passes them and the attach path to the `DispatcherService` constructor.
+- `dispatcher_service.bal`, `callStatus` and `smsStatus`: `observedBodySize` before the signature check; `observeCallbackRejected` after the 401; the form parameters and the status are read without `check`, so `observeCallbackInvalid` runs before the error is returned; `observeCallbackArrived`, `observeCallbackVerified` and `observeConfirmed` before the 200 and `observeSettled` after it; `observeReceived` with `no_handler_matched` for a status no remote function handles.
+- `dispatcher_service.bal`, `executeRemoteFunc`: `observeDataBinding` around the payload binding and `observeReceived`; the binding is not `check`ed, so a failure is counted before it is returned.
+- `CALL_STATUS_HANDLERS` and `SMS_STATUS_HANDLERS` in `observability.bal` repeat the status to remote function mapping of the dispatcher.
+
 ## Verification
 
 The generated listener was checked with Twilio's own helper library (`twilio` 5.13.1, `getExpectedTwilioSignature`), which computes the signature exactly as Twilio does: callbacks signed by it were accepted and dispatched on both `/callStatus` and `/smsStatus`, including one with an undeclared extra parameter and one sent to a callback URL with a query string (`/smsStatus?client=acme&region=eu`); a changed parameter, a signature for the other path, a query string changed after signing and a wrong Auth Token were rejected with 401.

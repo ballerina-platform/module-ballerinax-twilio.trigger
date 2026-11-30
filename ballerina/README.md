@@ -122,7 +122,7 @@ Then use your production URL in place of the ngrok URL in the callback URLs abov
 
 |                     | Version                       |
 |---------------------|-------------------------------|
-| Ballerina Language  | Ballerina Swan Lake 2201.13.0 |
+| Ballerina Language  | Ballerina Swan Lake 2201.14.2 |
 
 ## Quickstart
 

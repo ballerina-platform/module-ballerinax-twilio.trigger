@@ -1,11 +1,14 @@
 [package]
-distribution = "2201.13.0"
+distribution = "2201.14.2"
 org = "ballerinax"
 name = "twilio.trigger"
-version = "1.0.0"
+version = "1.1.0"
 license = ["Apache-2.0"]
 authors = ["Ballerina"]
 keywords = ["Name/Twilio Trigger", "Area/Communication", "Vendor/Twilio", "Cost/Freemium", "Type/Trigger"]
 icon = "icon.png"
 repository = "https://github.com/ballerina-platform/module-ballerinax-twilio.trigger"
 include = ["metadata/**"]
+
+[build-options]
+observabilityIncluded = true

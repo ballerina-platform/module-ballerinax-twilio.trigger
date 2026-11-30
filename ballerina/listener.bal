@@ -22,6 +22,7 @@ public class Listener {
     private ListenerConfig listenerConfig;
     private map<DispatcherService> dispatchers = {};
     private [string, GenericServiceType][] attachments = [];
+    private final readonly & ListenerEndpoint eventEndpoint;
 
     public function init(ListenerConfig listenerConfig = {}, int|http:Listener listenOn = 8090) returns error? {
         if listenOn is http:Listener {
@@ -30,6 +31,7 @@ public class Listener {
             self.httpListener = check new (listenOn, requestLimits = {maxEntityBodySize: 26214400});
         }
         self.listenerConfig = listenerConfig;
+        self.eventEndpoint = resolveListenerEndpoint(self.httpListener);
     }
 
     public isolated function attach(GenericServiceType serviceRef, string[]|string? attachPoint) returns error? {
@@ -41,7 +43,8 @@ public class Listener {
             dispatcher = existing;
             check dispatcher.addServiceRef(serviceTypeStr, serviceRef);
         } else {
-            dispatcher = new (self.listenerConfig.webhookSecret, self.listenerConfig.webhookBaseUrl);
+            dispatcher = new (self.listenerConfig.webhookSecret, self.listenerConfig.webhookBaseUrl, self.eventEndpoint,
+                path);
             check dispatcher.addServiceRef(serviceTypeStr, serviceRef);
             check self.httpListener.attach(dispatcher, path == "" ? () : path);
             self.dispatchers[path] = dispatcher;

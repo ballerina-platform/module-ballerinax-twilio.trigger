@@ -17,6 +17,7 @@
 import ballerina/crypto;
 import ballerina/http;
 import ballerina/log;
+import ballerina/time;
 import ballerinax/asyncapi.native.handler;
 
 service class DispatcherService {
@@ -25,10 +26,15 @@ service class DispatcherService {
     private handler:NativeHandler nativeHandler = new ();
     private string? webhookSecret;
     private string webhookBaseUrl;
+    private final readonly & EventContext callStatusEvent;
+    private final readonly & EventContext smsStatusEvent;
 
-    isolated function init(string? webhookSecret, string webhookBaseUrl) {
+    isolated function init(string? webhookSecret, string webhookBaseUrl, ListenerEndpoint eventEndpoint,
+            string basePath) {
         self.webhookSecret = webhookSecret;
         self.webhookBaseUrl = webhookBaseUrl;
+        self.callStatusEvent = eventContext(eventEndpoint, basePath, CHANNEL_CALL_STATUS);
+        self.smsStatusEvent = eventContext(eventEndpoint, basePath, CHANNEL_SMS_STATUS);
     }
 
     isolated function addServiceRef(string serviceType, GenericServiceType genericService) returns error? {
@@ -46,57 +52,101 @@ service class DispatcherService {
     }
 
     resource function post callStatus(http:Caller caller, http:Request request) returns error? {
+        int? bodySize = observedBodySize(request);
         error? verifyResult = self.verifyWebhookSignature(request, self.webhookSecret);
         if verifyResult is error {
             string reason = verifyResult.message().startsWith("Unauthorized:") ? verifyResult.message() : "Unauthorized: Malformed Request";
             log:printWarn("WEBHOOK_SIGNATURE_REJECTED", reason = reason, path = request.rawPath);
             http:Response r = new;
             r.statusCode = http:STATUS_UNAUTHORIZED;
-            check caller->respond(r);
+            error? ackResult = caller->respond(r);
+            observeCallbackRejected(self.callStatusEvent, bodySize, verifyResult, ackResult);
+            check ackResult;
             return;
         }
-        map<string> formParams = check request.getFormParams();
+        map<string>|error formParams = request.getFormParams();
+        if formParams is error {
+            observeCallbackInvalid(self.callStatusEvent, bodySize);
+            return formParams;
+        }
         map<json> formPayload = {};
         foreach var [name, value] in formParams.entries() {
             formPayload[name] = value;
         }
         json payload = formPayload;
-        string eventType = (check payload.CallStatus).toString();
+        json|error status = payload.CallStatus;
+        if status is error {
+            observeCallbackInvalid(self.callStatusEvent, bodySize);
+            return status;
+        }
+        string eventType = status.toString();
+        string handlerName = self.attachedHandler(self.callStatusEvent, eventType);
+        observeCallbackArrived(self.callStatusEvent, bodySize);
+        observeCallbackVerified(self.callStatusEvent, formParams);
+        observeConfirmed(self.callStatusEvent, eventType, handlerName);
         http:Response ackResponse = new;
         ackResponse.statusCode = http:STATUS_OK;
-        check caller->respond(ackResponse);
+        error? ackResult = caller->respond(ackResponse);
+        observeSettled(self.callStatusEvent, http:STATUS_OK, handlerName, ackResult);
+        if ackResult is error {
+            observeReceived(self.callStatusEvent, OUTCOME_SKIPPED, REASON_ACK_FAILED, handlerName);
+            return ackResult;
+        }
         boolean|error dispatchResult = self.matchRemoteFuncForCallStatus(payload, eventType);
         if dispatchResult is error {
             log:printError("DISPATCH_FAILED", dispatchResult);
         } else if !dispatchResult {
+            observeReceived(self.callStatusEvent, OUTCOME_SKIPPED, REASON_NO_HANDLER_MATCHED, NONE);
             log:printWarn("NO_HANDLER_FOR_EVENT", eventIdentifier = eventType);
         }
     }
 
     resource function post smsStatus(http:Caller caller, http:Request request) returns error? {
+        int? bodySize = observedBodySize(request);
         error? verifyResult = self.verifyWebhookSignature(request, self.webhookSecret);
         if verifyResult is error {
             string reason = verifyResult.message().startsWith("Unauthorized:") ? verifyResult.message() : "Unauthorized: Malformed Request";
             log:printWarn("WEBHOOK_SIGNATURE_REJECTED", reason = reason, path = request.rawPath);
             http:Response r = new;
             r.statusCode = http:STATUS_UNAUTHORIZED;
-            check caller->respond(r);
+            error? ackResult = caller->respond(r);
+            observeCallbackRejected(self.smsStatusEvent, bodySize, verifyResult, ackResult);
+            check ackResult;
             return;
         }
-        map<string> formParams = check request.getFormParams();
+        map<string>|error formParams = request.getFormParams();
+        if formParams is error {
+            observeCallbackInvalid(self.smsStatusEvent, bodySize);
+            return formParams;
+        }
         map<json> formPayload = {};
         foreach var [name, value] in formParams.entries() {
             formPayload[name] = value;
         }
         json payload = formPayload;
-        string eventType = (check payload.MessageStatus).toString();
+        json|error status = payload.MessageStatus;
+        if status is error {
+            observeCallbackInvalid(self.smsStatusEvent, bodySize);
+            return status;
+        }
+        string eventType = status.toString();
+        string handlerName = self.attachedHandler(self.smsStatusEvent, eventType);
+        observeCallbackArrived(self.smsStatusEvent, bodySize);
+        observeCallbackVerified(self.smsStatusEvent, formParams);
+        observeConfirmed(self.smsStatusEvent, eventType, handlerName);
         http:Response ackResponse = new;
         ackResponse.statusCode = http:STATUS_OK;
-        check caller->respond(ackResponse);
+        error? ackResult = caller->respond(ackResponse);
+        observeSettled(self.smsStatusEvent, http:STATUS_OK, handlerName, ackResult);
+        if ackResult is error {
+            observeReceived(self.smsStatusEvent, OUTCOME_SKIPPED, REASON_ACK_FAILED, handlerName);
+            return ackResult;
+        }
         boolean|error dispatchResult = self.matchRemoteFuncForSmsStatus(payload, eventType);
         if dispatchResult is error {
             log:printError("DISPATCH_FAILED", dispatchResult);
         } else if !dispatchResult {
+            observeReceived(self.smsStatusEvent, OUTCOME_SKIPPED, REASON_NO_HANDLER_MATCHED, NONE);
             log:printWarn("NO_HANDLER_FOR_EVENT", eventIdentifier = eventType);
         }
     }
@@ -123,6 +173,12 @@ service class DispatcherService {
         if !crypto:equalConstantTime(receivedHeader.toBytes(), expectedHeader.toBytes()) {
             return error("Unauthorized: Signature Mismatch");
         }
+    }
+
+    private isolated function attachedHandler(EventContext context, string status) returns string {
+        string? handler = handlerFunction(context.channel, status);
+        string serviceType = context.channel == CHANNEL_CALL_STATUS ? "CallStatusService" : "SmsStatusService";
+        return handler is string && self.services.hasKey(serviceType) ? handler : NONE;
     }
 
     private isolated function sortedFormParams(map<string> params) returns string {
@@ -236,11 +292,20 @@ service class DispatcherService {
 
     private isolated function executeRemoteFunc(json payload, string eventName, string serviceTypeStr, string eventFunction) returns error? {
         GenericServiceType? genericService = self.services[serviceTypeStr];
+        EventContext event = channelOf(serviceTypeStr) == CHANNEL_CALL_STATUS ? self.callStatusEvent : self.smsStatusEvent;
         if genericService is GenericServiceType {
             service object {} serviceObj = genericService;
-            any boundEvent = check self.nativeHandler.bindEventPayload(serviceObj, eventFunction, payload);
+            decimal bindingStartedAt = time:monotonicNow();
+            any|error boundEvent = self.nativeHandler.bindEventPayload(serviceObj, eventFunction, payload);
+            observeDataBinding(event, eventFunction, bindingStartedAt, boundEvent);
+            if boundEvent is error {
+                observeReceived(event, OUTCOME_SKIPPED, REASON_VALIDATION_FAILED, eventFunction);
+                return boundEvent;
+            }
+            observeReceived(event, OUTCOME_SUCCESS, NONE, eventFunction);
             check self.nativeHandler.invokeRemoteFunction(boundEvent, eventName, eventFunction, serviceObj);
         } else {
+            observeReceived(event, OUTCOME_SKIPPED, REASON_NO_HANDLER_MATCHED, NONE);
             log:printDebug("SERVICE_NOT_ATTACHED", serviceType = serviceTypeStr, eventName = eventName);
         }
     }
